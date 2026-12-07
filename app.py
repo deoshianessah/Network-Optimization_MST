@@ -87,6 +87,84 @@ def edge_key(u: str, v: str) -> Tuple[str, str]:
     return (u, v) if u <= v else (v, u)
 
 
+def _compute_label_positions(
+    labeled_edges: List[Tuple[Edge, str, str]],
+    coords: Dict[str, Tuple[float, float]],
+    all_nodes: List[str],
+) -> List[Tuple[float, float, float, float, Edge, str, str]]:
+    """
+    Menghitung posisi label bobot sisi pada ruang piksel agar seluruh kode
+    simpul (V1..V16) dan label jarak tetap terbaca jelas tanpa saling menutupi.
+    """
+    if not labeled_edges:
+        return []
+
+    node_pts = [coords[n] for n in all_nodes]
+    all_x = [p[0] for p in node_pts] or [0.0, 960.0]
+    all_y = [p[1] for p in node_pts] or [0.0, 600.0]
+    span_x = max(100.0, (max(all_x) - min(all_x)) + 150.0)
+    span_y = max(100.0, (max(all_y) - min(all_y)) + 120.0)
+
+    # Estimasi skala piksel area plot kolom setengah lebar (~440x490 px)
+    px_x = 440.0 / span_x
+    px_y = 490.0 / span_y
+
+    state: List[List[float]] = []
+    for idx, (edge, _, _) in enumerate(labeled_edges):
+        u, v, _ = edge
+        x0, y0 = coords[u]
+        x1, y1 = coords[v]
+        mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        pdx, pdy = (x1 - x0) * px_x, (y1 - y0) * px_y
+        plen = math.hypot(pdx, pdy) or 1.0
+        sign = 1.0 if idx % 2 == 0 else -1.0
+        nx_px, ny_px = (-pdy / plen) * sign, (pdx / plen) * sign
+        state.append([mx + (nx_px * 26.0) / px_x, my + (ny_px * 26.0) / px_y, mx, my])
+
+    # Jarak bebas minimum dalam piksel: badge (~48x16 px) terhadap node (r~12 px) & sesama badge
+    node_rx_px, node_ry_px = 40.0, 24.0
+    lbl_rx_px, lbl_ry_px = 56.0, 22.0
+
+    for _ in range(250):
+        for i, (lx, ly, mx, my) in enumerate(state):
+            fx_px = ((mx - lx) * px_x) * 0.035
+            fy_px = ((my - ly) * px_y) * 0.035
+
+            # Tolak menjauh dari seluruh lingkaran simpul
+            for nx_p, ny_p in node_pts:
+                dx_px = (lx - nx_p) * px_x
+                dy_px = (ly - ny_p) * px_y
+                ox = node_rx_px - abs(dx_px)
+                oy = node_ry_px - abs(dy_px)
+                if ox > 0 and oy > 0:
+                    if ox < oy:
+                        fx_px += (1.0 if dx_px >= 0 else -1.0) * ox * 0.55
+                    else:
+                        fy_px += (1.0 if dy_px >= 0 else -1.0) * oy * 0.55
+
+            # Tolak menjauh dari label sisi lain
+            for j, (ox_d, oy_d, _, _) in enumerate(state):
+                if i == j:
+                    continue
+                dx_px = (lx - ox_d) * px_x
+                dy_px = (ly - oy_d) * px_y
+                ox = lbl_rx_px - abs(dx_px)
+                oy = lbl_ry_px - abs(dy_px)
+                if ox > 0 and oy > 0:
+                    if ox < oy:
+                        fx_px += (1.0 if dx_px >= 0 else -1.0) * ox * 0.45
+                    else:
+                        fy_px += (1.0 if dy_px >= 0 else -1.0) * oy * 0.45
+
+            state[i][0] += fx_px / px_x
+            state[i][1] += fy_px / px_y
+
+    return [
+        (lx, ly, mx, my, edge, label_color, border_color)
+        for (lx, ly, mx, my), (edge, label_color, border_color) in zip(state, labeled_edges)
+    ]
+
+
 def build_network_figure(
     title: str,
     nodes: List[str],
@@ -108,8 +186,6 @@ def build_network_figure(
         width: float,
         dash: str,
         status_text: str,
-        show_distance_labels: bool,
-        label_color: str,
     ) -> None:
         if not edges_list:
             return
@@ -118,7 +194,6 @@ def build_network_figure(
         y_lines: List[Optional[float]] = []
         mid_x: List[float] = []
         mid_y: List[float] = []
-        mid_texts: List[str] = []
         mid_hovers: List[str] = []
 
         for u, v, w in edges_list:
@@ -126,15 +201,8 @@ def build_network_figure(
             x1, y1 = coords[v]
             x_lines.extend([x0, x1, None])
             y_lines.extend([y0, y1, None])
-
-            mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-            # Geser sedikit label tegak lurus garis agar jarak tidak menumpuk di garis
-            dx, dy = x1 - x0, y1 - y0
-            length = math.hypot(dx, dy) or 1.0
-            offset = 10.0
-            mid_x.append(mx - (dy / length) * offset)
-            mid_y.append(my + (dx / length) * offset)
-            mid_texts.append(f"{w:.3f}".rstrip("0").rstrip(".") + " km")
+            mid_x.append((x0 + x1) / 2.0)
+            mid_y.append((y0 + y1) / 2.0)
             mid_hovers.append(
                 f"<b>{u} ↔ {v}</b><br>Panjang Kabel: {w:.3f} km<br>Status: {status_text}"
             )
@@ -154,11 +222,8 @@ def build_network_figure(
             go.Scatter(
                 x=mid_x,
                 y=mid_y,
-                mode="text+markers" if show_distance_labels else "markers",
-                text=mid_texts if show_distance_labels else None,
-                textposition="middle center",
-                textfont=dict(size=9, color=label_color),
-                marker=dict(size=10, color="rgba(0,0,0,0)"),
+                mode="markers",
+                marker=dict(size=12, color="rgba(0,0,0,0)"),
                 hovertext=mid_hovers,
                 hoverinfo="text",
                 showlegend=False,
@@ -174,8 +239,6 @@ def build_network_figure(
             width=1.8,
             dash="dash",
             status_text="Dieliminasi (Jalur Cadangan)",
-            show_distance_labels=False,
-            label_color="#64748B",
         )
 
     # 2. Layer sisi terputus akibat simulasi gangguan
@@ -184,11 +247,9 @@ def build_network_figure(
             broken_edges,
             name="Segmen Terputus (Simulasi)",
             color="#EF4444",
-            width=2.2,
+            width=2.4,
             dash="dot",
             status_text="Terputus (Simulasi Gangguan)",
-            show_distance_labels=True,
-            label_color="#DC2626",
         )
 
     # 3. Layer sisi utama (Jaringan Awal atau MST aktif)
@@ -199,18 +260,16 @@ def build_network_figure(
         width=primary_width,
         dash="solid",
         status_text=primary_label,
-        show_distance_labels=True,
-        label_color="#0F172A",
     )
 
     # 4. Layer simpul: PLN (Merah), UNS (Biru), Simpul lain (Oranye)
     node_groups = [
-        ("Sumber PLN (V1)", "#DC2626", 28, lambda n: n == "PLN (V1)"),
-        ("Tujuan UNS (V16)", "#2563EB", 28, lambda n: n == "Gerbang Depan UNS (V16)"),
+        ("Sumber PLN (V1)", "#DC2626", 24, lambda n: n == "PLN (V1)"),
+        ("Tujuan UNS (V16)", "#2563EB", 24, lambda n: n == "Gerbang Depan UNS (V16)"),
         (
             "Simpul Persimpangan",
             "#F97316",
-            23,
+            20,
             lambda n: n not in {"PLN (V1)", "Gerbang Depan UNS (V16)"},
         ),
     ]
@@ -228,7 +287,7 @@ def build_network_figure(
                 name=group_name,
                 text=[extract_node_code(n) for n in group_nodes],
                 textposition="middle center",
-                textfont=dict(size=9, color="#FFFFFF", family="Arial Black, sans-serif"),
+                textfont=dict(size=8.5, color="#FFFFFF", family="Arial Black, sans-serif"),
                 hovertext=[
                     f"<b>{n}</b><br>Kode: {extract_node_code(n)}<br>"
                     f"Koordinat: ({coords[n][0]:.0f}, {coords[n][1]:.0f})"
@@ -243,22 +302,59 @@ def build_network_figure(
             )
         )
 
-    all_x = [coords[n][0] for n in nodes] or [0.0, 960.0]
-    all_y = [coords[n][1] for n in nodes] or [0.0, 600.0]
-    pad_x = 65.0
-    pad_y = 55.0
+    # 5. Label jarak berbentuk badge rapi anti-tumpuk di atas seluruh node & garis
+    edges_to_label: List[Tuple[Edge, str, str]] = [
+        (edge, "#0F172A", "rgba(148, 163, 184, 0.7)") for edge in primary_edges
+    ]
+    if broken_edges:
+        edges_to_label.extend(
+            (edge, "#DC2626", "rgba(239, 68, 68, 0.7)") for edge in broken_edges
+        )
+
+    placed_labels = _compute_label_positions(edges_to_label, coords, nodes)
+    for lx, ly, mx, my, (_, _, w), text_color, border_color in placed_labels:
+        dist_label = f"{w:.3f}".rstrip("0").rstrip(".") + " km"
+        fig.add_annotation(
+            x=mx,
+            y=my,
+            xref="x",
+            yref="y",
+            ax=lx,
+            ay=ly,
+            axref="x",
+            ayref="y",
+            text=dist_label,
+            showarrow=True,
+            arrowhead=0,
+            arrowwidth=1,
+            arrowcolor="rgba(100, 116, 139, 0.55)",
+            font=dict(size=8.5, color=text_color),
+            bgcolor="rgba(255, 255, 255, 0.90)",
+            bordercolor=border_color,
+            borderwidth=1,
+            borderpad=1.5,
+        )
+
+    all_x = [coords[n][0] for n in nodes] + [item[0] for item in placed_labels]
+    all_y = [coords[n][1] for n in nodes] + [item[1] for item in placed_labels]
+    if not all_x:
+        all_x = [0.0, 960.0]
+    if not all_y:
+        all_y = [0.0, 600.0]
+    pad_x = 75.0
+    pad_y = 60.0
 
     fig.update_layout(
         title=dict(text=title, font=dict(size=16, color="#0F172A"), x=0.02, y=0.96),
         plot_bgcolor="#F8FAFC",
         paper_bgcolor="#FFFFFF",
-        height=540,
-        margin=dict(l=12, r=12, t=48, b=55),
+        height=600,
+        margin=dict(l=12, r=12, t=48, b=60),
         hovermode="closest",
         legend=dict(
             orientation="h",
             yanchor="top",
-            y=-0.03,
+            y=-0.02,
             xanchor="center",
             x=0.5,
             font=dict(size=10, color="#1E293B"),
