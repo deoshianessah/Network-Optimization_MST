@@ -63,7 +63,6 @@ Secara rinci, alur kerja aplikasi berjalan dalam tahapan berikut:
 Masuk ke direktori proyek lalu pasang paket yang dibutuhkan:
 
 ```powershell
-cd "D:\0. KULIAH\SEMESTER 5\RISOP\PROJECT\Network-Optimization_MST"
 pip install -r requirements.txt
 ```
 
